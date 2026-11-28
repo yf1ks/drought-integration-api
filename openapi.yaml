@@ -1,0 +1,144 @@
+openapi: 3.0.3
+info:
+  title: Drought Integration API
+  version: "1.0"
+  description: >
+    Открытый API программы Drought (станция мониторинга засухи). Сервер работает на компьютере с программой,
+    по умолчанию http://127.0.0.1:8765. Включается в разделе «Автоматизация». Вебхуки и заявки агродрону
+    описаны в README.md.
+servers:
+  - url: http://127.0.0.1:8765/api/v1
+    description: этот компьютер
+  - url: http://{host}:8765/api/v1
+    description: компьютер в локальной сети (включите «Доступ из локальной сети»)
+    variables:
+      host: {default: 192.168.1.20}
+security:
+  - bearer: []
+  - apiKey: []
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, description: "Токен из раздела «Автоматизация» (drt_...)"}
+    apiKey: {type: apiKey, in: header, name: X-API-Key}
+  schemas:
+    Values:
+      type: object
+      properties:
+        temperature: {type: number, nullable: true, description: "°C"}
+        humidity: {type: number, nullable: true, description: "%"}
+        water: {type: number, nullable: true, description: "влажность почвы, шкала 0–1000"}
+        water_percent: {type: number, nullable: true}
+        salinity: {type: number, nullable: true, description: "дСм/м"}
+        ph: {type: number, nullable: true}
+        n: {type: number, nullable: true, description: "мг/кг"}
+        p: {type: number, nullable: true, description: "мг/кг"}
+        k: {type: number, nullable: true, description: "мг/кг"}
+    Sensor:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        kind: {type: string, enum: [real, test]}
+        is_test: {type: boolean}
+        enabled: {type: boolean}
+        lat: {type: number, nullable: true}
+        lon: {type: number, nullable: true}
+        status: {type: string, enum: [ok, warn, danger], nullable: true}
+        raining: {type: boolean}
+        measured_at: {type: string, format: date-time, nullable: true}
+        values: {$ref: "#/components/schemas/Values"}
+    Error:
+      type: object
+      properties: {error: {type: string}}
+  responses:
+    Unauthorized:
+      description: неверный токен
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    NotFound:
+      description: не найдено
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+paths:
+  /health:
+    get:
+      summary: Проверка связи
+      security: []
+      responses:
+        "200":
+          description: программа работает
+          content: {application/json: {example: {app: Drought, api: "1.0", time: "2026-11-29T14:05:00"}}}
+  /sensors:
+    get:
+      summary: Все датчики
+      responses:
+        "200":
+          description: список датчиков
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {sensors: {type: array, items: {$ref: "#/components/schemas/Sensor"}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /sensors/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Один датчик
+      responses:
+        "200": {description: датчик, content: {application/json: {schema: {$ref: "#/components/schemas/Sensor"}}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /sensors/{id}/history:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: hours, in: query, schema: {type: integer, minimum: 1, maximum: 2160, default: 24}}
+    get:
+      summary: История показаний
+      responses:
+        "200":
+          description: точки истории
+          content:
+            application/json:
+              example: {sensor_id: arduino-1, hours: 24, bucket_seconds: 60,
+                        points: [{time: "2026-11-29T13:00:00", temperature: 29.5, humidity: 35, water: 300}]}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /sensors/{id}/analysis:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Аналитика за 7 дней с доказательствами (evidence) и достоверностью
+      responses:
+        "200": {description: "формат как у /api/station/sensor/{id} сайта ПочваМонитор"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /sensors/{id}/measure:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Измерить все показатели при следующем показании
+      responses:
+        "202": {description: принято, content: {application/json: {example: {ok: true}}}}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /events:
+    get:
+      summary: Последние уведомления программы
+      parameters: [{name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}]
+      responses:
+        "200":
+          description: события
+          content:
+            application/json:
+              example: {events: [{time: "2026-11-29T14:05:12", kind: drought, level: warn,
+                                  text: "Датчик «Поле у реки»: признаки засухи.", sensor_id: arduino-1}]}
+    post:
+      summary: Сообщить программе о событии внешней системы
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string, maxLength: 300}
+                source: {type: string, maxLength: 60}
+                sensor_id: {type: string}
+                level: {type: string, enum: [info, warning, critical]}
+      responses:
+        "201": {description: принято}
+        "400": {description: нет поля text или тело не JSON}
