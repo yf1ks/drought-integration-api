@@ -101,9 +101,15 @@ paths:
                         points: [{time: "2026-11-29T13:00:00", temperature: 29.5, humidity: 35, water: 300}]}
         "404": {$ref: "#/components/responses/NotFound"}
   /sensors/{id}/analysis:
-    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - name: crop
+        in: query
+        description: культура (иначе — посаженная у датчика)
+        schema: {type: string, enum: [potato, wheat, barley, maize, rice, cotton, sunflower, soybean, sugar_beet,
+                                      tomato, melon, onion, alfalfa, sorghum]}
     get:
-      summary: Аналитика за 7 дней с доказательствами (evidence) и достоверностью
+      summary: Аналитика за 7 дней — crop_plan, market, доказательства (evidence) и достоверность
       responses:
         "200": {description: "формат как у /api/station/sensor/{id} сайта ПочваМонитор"}
         "404": {$ref: "#/components/responses/NotFound"}
