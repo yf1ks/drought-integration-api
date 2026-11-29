@@ -11,7 +11,6 @@ Home Assistant / Node-RED, собственных скриптов.
 * Формат: JSON, UTF-8
 * Описание в формате OpenAPI 3.0: [`openapi.yaml`](openapi.yaml)
 * Примеры: [`examples/`](examples)
-* Условия использования: [`TERMS.md`](TERMS.md) · лицензия: [MIT](LICENSE)
 
 ---
 
@@ -45,6 +44,9 @@ Authorization: Bearer drt_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 | GET | `/api/v1/sensors/{id}` | Один датчик |
 | GET | `/api/v1/sensors/{id}/history?hours=24` | История (1–2160 ч; длинные периоды — средние по 1 или 10 мин) |
 | GET | `/api/v1/sensors/{id}/analysis?crop=potato` | Аналитика: прогноз влажности и засоления, культуры, N/P/K, требования культуры и советы (`crop_plan`), рынок (`market`), **доказательства и достоверность** |
+| GET | `/api/v1/sensors/{id}/irrigation` | План полива на 7 дней: когда и сколько мм (водный баланс FAO-56) |
+| GET | `/api/v1/sensors/{id}/journal?days=30` | Журнал работ: полив, удобрения, посев, обработки, уборка |
+| POST | `/api/v1/sensors/{id}/journal` | Добавить запись: `{"kind": "irrigation", "amount": 20}` (контроллер полива сообщает о поливе) |
 | POST | `/api/v1/sensors/{id}/measure` | Попросить измерить все показатели сейчас (`202`) |
 | GET | `/api/v1/events?limit=50` | Последние уведомления программы |
 | POST | `/api/v1/events` | Сообщить программе о событии внешней системы (миссия дрона выполнена и т. п.) |
@@ -112,6 +114,8 @@ curl -X POST -H "Authorization: Bearer $DROUGHT_TOKEN" -H "Content-Type: applica
 | `salinity.high` | засолённость ≥ 8 дСм/м | `leaching` |
 | `sensor.offline` | датчик перестал передавать данные | `check_sensor` |
 | `sensor.online` | датчик снова на связи | `none` |
+| `irrigation.plan` | пользователь отправил план полива на неделю (кнопка в «Поле и работы»); `data.days` — по дням | `schedule_irrigation` |
+| `journal.added` | новая запись в журнале работ (`data` — запись) | `none` |
 
 Заголовки: `Content-Type: application/json`, `X-Drought-Event: soil.dry`,
 `X-Drought-Signature: sha256=<hex>` (если задан секрет).
@@ -197,8 +201,9 @@ def valid(secret: str, body: bytes, header: str) -> bool:
 
 ### Культура и рынок
 
-Параметр `crop` — ключ культуры: `potato`, `wheat`, `barley`, `maize`, `rice`, `cotton`, `sunflower`,
-`soybean`, `sugar_beet`, `tomato`, `melon`, `onion`, `alfalfa`, `sorghum`. Без параметра берётся культура, отмеченная
+Параметр `crop` — ключ культуры (29): `potato`, `wheat`, `barley`, `maize`, `rice`, `cotton`, `sunflower`,
+`soybean`, `sugar_beet`, `tomato`, `melon`, `onion`, `alfalfa`, `sorghum`, `carrot`, `cabbage`, `cucumber`, `pepper`,
+`eggplant`, `garlic`, `beet`, `watermelon`, `pumpkin`, `bean`, `pea`, `apple`, `apricot`, `grape`, `strawberry`. Без параметра берётся культура, отмеченная
 как посаженная у датчика. В ответе появляются:
 
 * `crop_plan` — требования культуры по каждому показателю, оценка (`ok` / `warn` / `bad` / `none`), итоговый
@@ -206,7 +211,47 @@ def valid(secret: str, body: bytes, header: str) -> bool:
 * `market` — выручка с 1 га на внутреннем рынке и по экспортному паритету, лучший рынок, рейтинг культур с учётом
   пригодности поля; у цен — дата и источник. Выручка валовая, без затрат.
 
-## 7. Ошибки
+### Поле: калибровка, полив, прибыль, журнал (версия 2.0)
+
+* `calibration` — калибровка датчика влажности: способ (`none` / `two_point` / `gravimetric`), почва, точность,
+  сколько баллов достоверности снимается (`deduction`);
+* `irrigation` — план полива: `days[]` (`date`, `theta_start`, `theta_end`, `rain_mm`, `etc_mm`, `action` =
+  `irrigate` / `skip_rain` / `none`, `mm`, `gross_mm`), `summary`, `threshold`, `total_mm`, `volume_m3` (если задана
+  площадь поля);
+* `profit` — прибыль по ценам и затратам пользователя: `revenue_per_ha`, `cost_per_ha`, `profit_per_ha`,
+  `profit_total`, `breakeven_price`, `breakeven_yield`, `status` (`profit` / `loss` / `no_costs` / `no_price`);
+* `journal_insights` — что видно по журналу и датчику (как полив поднял влажность и держит ли почва воду).
+
+С сайта ПочваМонитор дополнительно приходят `neighbors` (сравнение с соседними полями), `lab` (лабораторный анализ),
+`calendar` (заморозки и сроки сева), `subsidies` (господдержка).
+
+## 7. Датчики Wi-Fi (ESP32) и LoRaWAN
+
+Отдельный приёмник программы (не требует подписки и токена API — у каждого датчика свой ключ):
+
+```
+POST http://<IP компьютера>:8780/drought/v1/reading
+X-Device-Token: dev_…
+{"device": "esp32-1", "temperature": 24.5, "humidity": 41, "water": 420, "ph": 7.4}
+```
+
+* Wi-Fi: пример скетча — `examples/esp32_wifi_sensor.ino`;
+* The Things Stack (TTN v3): Integrations → Webhooks → Uplink message на этот адрес, заголовок `X-Device-Token`;
+  поля берутся из `uplink_message.decoded_payload`;
+* ChirpStack v4: HTTP-интеграция, событие `up` — поля из `object`.
+
+Ответы: `201` — принято, `401` — неверный ключ, `404` — неизвестное устройство, `422` — нет temperature, humidity
+или water.
+
+## 8. Home Assistant, Google Таблицы, SMS
+
+* Home Assistant: программа пишет сущности `sensor.drought_<датчик>_temperature` (`_humidity`, `_water`,
+  `_salinity`, `_ph`) через REST API (`POST /api/states/...`, долгоживущий токен) — раз в минуту;
+* Google Таблицы: `examples/google_sheets_apps_script.gs` — веб-приложение Apps Script принимает
+  `{"type": "daily" | "readings", "rows": [[…]]}`;
+* SMS: адрес шлюза-шаблон с `{phone}` и `{text}` (например, Mobizon), дневной лимит SMS.
+
+## 9. Ошибки
 
 | Код | Тело | Что делать |
 |---|---|---|
@@ -215,16 +260,14 @@ def valid(secret: str, body: bytes, header: str) -> bool:
 | 404 | `{"error": "sensor_not_found"}` / `"not_found"` / `"no_data"` | проверить путь и id датчика |
 | 500 | `{"error": "internal_error"}` | повторить позже |
 
-## 8. Версии
+## 10. Версии
 
 Совместимые изменения (новые поля, события) — без смены версии: игнорируйте незнакомые поля. Несовместимые —
 новый префикс `/api/v2`, старый будет работать минимум одну версию программы.
 
 ---
 
-## Лицензия и условия
+### Где опубликовано
 
-* Документация и примеры — лицензия [MIT](LICENSE). Права на саму программу Drought и её название не передаются.
-* Подключая интеграцию, вы принимаете [Условия использования API](TERMS.md): что можно и нельзя, безопасность
-  при автоматическом управлении техникой, данные, изменения API.
-* Уязвимости — закрыто, см. [SECURITY.md](SECURITY.md).
+Актуальная версия документации: https://github.com/yf1ks/drought-integration-api — кнопка «Документация API»
+в разделе «Автоматизация» открывает её. Без интернета откройте эту папку (integration_api) рядом с программой.

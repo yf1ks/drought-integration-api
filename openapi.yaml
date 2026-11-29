@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Drought Integration API
-  version: "1.0"
+  version: "1.1"
   description: >
     Открытый API программы Drought (станция мониторинга засухи). Сервер работает на компьютере с программой,
     по умолчанию http://127.0.0.1:8765. Включается в разделе «Автоматизация». Вебхуки и заявки агродрону
@@ -107,12 +107,57 @@ paths:
         in: query
         description: культура (иначе — посаженная у датчика)
         schema: {type: string, enum: [potato, wheat, barley, maize, rice, cotton, sunflower, soybean, sugar_beet,
-                                      tomato, melon, onion, alfalfa, sorghum]}
+                                      tomato, melon, onion, alfalfa, sorghum, carrot, cabbage, cucumber, pepper,
+                                      eggplant, garlic, beet, watermelon, pumpkin, bean, pea, apple, apricot, grape,
+                                      strawberry]}
     get:
       summary: Аналитика за 7 дней — crop_plan, market, доказательства (evidence) и достоверность
       responses:
         "200": {description: "формат как у /api/station/sensor/{id} сайта ПочваМонитор"}
         "404": {$ref: "#/components/responses/NotFound"}
+  /sensors/{id}/irrigation:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: План полива на 7 дней (водный баланс FAO-56)
+      responses:
+        "200":
+          description: план
+          content:
+            application/json:
+              example: {summary: "Полив нужен ср 02.12: ≈ 25 мм.", threshold: 22.0, total_mm: 25, method: drip,
+                        days: [{date: "2026-12-02", theta_start: 21.4, theta_end: 30.0, rain_mm: 0, etc_mm: 3.1,
+                                action: irrigate, mm: 25, gross_mm: 28, note: "полить ≈ 25 мм нетто"}]}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /sensors/{id}/journal:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Журнал работ на поле
+      parameters: [{name: days, in: query, schema: {type: integer, minimum: 1, maximum: 400, default: 30}}]
+      responses:
+        "200":
+          description: записи
+          content:
+            application/json:
+              example: {sensor_id: arduino-1, entries: [{time: "2026-11-27T10:00:00", kind: irrigation, amount: 20,
+                                                          unit: мм, crop: "", product: "", note: ""}]}
+    post:
+      summary: Добавить запись (например, контроллер полива сообщает о выполненном поливе)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind: {type: string, enum: [irrigation, fertilizer, sowing, treatment, tillage, harvest, other]}
+                amount: {type: number, description: "мм (полив, обязательно), кг/га, л/га, т/га (урожай)"}
+                ts: {type: number, description: unix-время (по умолчанию — сейчас)}
+                product: {type: string}
+                note: {type: string}
+      responses:
+        "201": {description: добавлено}
+        "400": {description: ошибка в записи}
   /sensors/{id}/measure:
     parameters: [{name: id, in: path, required: true, schema: {type: string}}]
     post:
